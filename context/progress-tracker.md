@@ -99,6 +99,23 @@ not the intended state (see `development-workflow.md`).
 
 ## Completed
 
+- Batch label printing for all three carriers in the orders tab (2026-11-24,
+  both repos changed; trinkl functions NOT yet deployed). Yalidine and ZR
+  parcel cards now have the same "select for print" checkbox Noest had, and
+  the floating print bar shows one button per carrier with a selection.
+  New callables in trinkl `functions/index.js`: `getYalidineLabels`
+  ({ orderIds }; fetches each order's stored `yalidine.label` PDF, re-reading
+  it from `GET /v1/parcels/{tracking}` if missing, and concatenates the
+  pages; returns `{ urls }` instead if a label isn't a PDF) and `getZrLabels`
+  ({ trackings }; ZR public API `POST /parcels/labels/multiple/pdf`, max 250,
+  A4 = 4 per page, found in ZR's swagger at
+  api.zrexpress.app/swagger/public-v1/swagger.json; returns the PDF or the
+  `fileUrl`, plus `failedTrackingNumbers`). Both are `requireAdmin`-gated.
+  Panel side: `openNoestLabels` → generic `openLabels(carrier, ids)` driven
+  by `LABEL_FNS`; `noestSel` → `labelSel` keyed `${carrier}:${id}`.
+  Unverified against live APIs: whether Yalidine's label URL serves a PDF
+  (if not, the panel opens the URLs one by one) and whether ZR accepts
+  `format: "A4"` as a string (a 400 retries without `format`).
 - `/quiz` intro: smoother scrubbing, a second scroll-timed line, and a
   reassurance line below the fold (2026-09-09, ghost-only; local change not
   yet pushed/deployed). Three independent fixes/additions on top of the

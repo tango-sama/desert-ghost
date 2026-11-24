@@ -92,6 +92,15 @@ function deliveryRuns(ts: TrackingStatus | null | undefined): number {
 const ZR_SWAP_SAME_WILAYA_ONLY_IDS = new Set([1, 8, 11, 30, 32, 45, 49, 52, 53, 54, 58]);
 const ZR_MAX_SWAPS = 2;
 
+// Batch label printing: the callable each carrier's labels come from, the
+// payload key it takes, and the color of its floating print button.
+type LabelCarrier = "noest" | "yalidine" | "zr";
+const LABEL_FNS: Record<LabelCarrier, { name: string; arg: string; color: string }> = {
+  noest: { name: "getNoestLabels", arg: "trackings", color: "#1E73E8" },
+  yalidine: { name: "getYalidineLabels", arg: "orderIds", color: "#E3262D" },
+  zr: { name: "getZrLabels", arg: "trackings", color: "#E8A413" },
+};
+
 function patchOrder(id: string, patch: Partial<Order>) {
   useAdminStore.setState((s) => ({
     orders: s.orders.map((o) =>
@@ -871,7 +880,10 @@ export function OrdersView() {
 
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [refreshAllLabel, setRefreshAllLabel] = useState<string | null>(null);
-  const [noestSel, setNoestSel] = useState<Record<string, boolean>>({});
+  // Label-print selection, keyed `${carrier}:${id}` — the id is the tracking
+  // for Noest/ZR and the order id for Yalidine (its label URL lives on the
+  // order doc).
+  const [labelSel, setLabelSel] = useState<Record<string, boolean>>({});
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [drafts, setDrafts] = useState<
     Record<string, { note?: string; price?: string }>
@@ -932,7 +944,13 @@ export function OrdersView() {
   const cardOpen = (o: Order) => folds[String(o.id)] ?? false;
   const anyTracked = list.some((o) => !!orderCarrier(o));
   const openTracked = list.filter((o) => orderCarrier(o) && cardOpen(o));
-  const selectedNoest = Object.keys(noestSel).filter((k) => noestSel[k]);
+  const selectedLabels = (co: LabelCarrier) =>
+    Object.keys(labelSel)
+      .filter((k) => labelSel[k] && k.startsWith(co + ":"))
+      .map((k) => k.slice(co.length + 1));
+  const labelBars = (["noest", "yalidine", "zr"] as const)
+    .map((co) => ({ co, ids: selectedLabels(co) }))
+    .filter((b) => b.ids.length > 0);
   const selectedIds = Object.keys(selected).filter((k) => selected[k]);
   const allSelected = list.length > 0 && list.every((o) => selected[String(o.id)]);
 
@@ -1126,24 +1144,41 @@ export function OrdersView() {
     toast(`تم تحديث ${ok} طرد` + (fail ? ` — تعذّر تحديث ${fail}` : ""));
   }
 
-  // Noest label PDFs require the API token, so the browser can't link to
-  // them directly — fetch via the getNoestLabels callable (multiple labels
-  // arrive merged into one PDF) and open the blob.
-  async function openNoestLabels(trackings: string[], busyKey?: string) {
-    if (!trackings.length) return;
+  // Label PDFs are fetched by a callable per carrier (Noest needs the API
+  // token, ZR returns a file URL from an authenticated call, Yalidine labels
+  // are merged server-side), so several labels arrive as ONE PDF. A callable
+  // may instead return `urls` (a label that isn't a PDF) — those are opened
+  // as-is.
+  async function openLabels(co: LabelCarrier, ids: string[], busyKey?: string) {
+    if (!ids.length) return;
     if (busyKey) setBusyKey(busyKey, true);
     const w = window.open("about:blank", "_blank");
     try {
-      const res = await callFn<{ pdf?: string }>("getNoestLabels", { trackings });
-      const b64 = res?.pdf ?? "";
-      const bin = atob(b64);
-      const arr = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-      const url = URL.createObjectURL(new Blob([arr], { type: "application/pdf" }));
-      if (w) w.location = url;
-      else window.open(url, "_blank");
+      const fn = LABEL_FNS[co];
+      const res = await callFn<{ pdf?: string; urls?: string[]; failed?: string[] }>(
+        fn.name,
+        { [fn.arg]: ids }
+      );
+      if (res?.pdf) {
+        const bin = atob(res.pdf);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        const url = URL.createObjectURL(new Blob([arr], { type: "application/pdf" }));
+        if (w) w.location = url;
+        else window.open(url, "_blank");
+      } else if (res?.urls?.length) {
+        const [first, ...rest] = res.urls;
+        if (w) w.location = first;
+        else window.open(first, "_blank");
+        for (const u of rest) window.open(u, "_blank");
+        if (rest.length)
+          toast(`تم فتح ${res.urls.length} وصل — اسمحي بالنوافذ المنبثقة إن لم تظهر كلها`);
+      } else {
+        throw new Error("لم يتم إرجاع أي وصل");
+      }
+      if (res?.failed?.length) alert("تعذّر تجهيز وصول:\n" + res.failed.join("\n"));
     } catch (err) {
-      console.error("getNoestLabels", err);
+      console.error(LABEL_FNS[co].name, err);
       try {
         w?.close();
       } catch {}
@@ -1152,6 +1187,9 @@ export function OrdersView() {
       if (busyKey) setBusyKey(busyKey, false);
     }
   }
+
+  const toggleLabel = (key: string, on: boolean) =>
+    setLabelSel((s) => ({ ...s, [key]: on }));
 
   async function createParcel(co: CarrierKey, orderId: string) {
     const o = useAdminStore.getState().orders.find(
@@ -1491,18 +1529,26 @@ export function OrdersView() {
         </div>
       )}
 
-      {selectedNoest.length > 0 && (
-        <div className="fixed bottom-5 left-1/2 z-[300] -translate-x-1/2 rounded-full bg-[#1E73E8] px-2 py-1.5 shadow-[0_10px_30px_rgba(0,0,0,.35)]">
-          <button
-            type="button"
-            disabled={!!busy["noest-print"]}
-            onClick={() => openNoestLabels(selectedNoest, "noest-print")}
-            className="cursor-pointer bg-transparent px-3 py-1 text-[.78rem] font-extrabold text-white"
-          >
-            {busy["noest-print"]
-              ? "⏳ جاري تجهيز الوصول..."
-              : `🖨️ طباعة الوصول المحددة (${selectedNoest.length})`}
-          </button>
+      {labelBars.length > 0 && (
+        <div className="fixed bottom-5 left-1/2 z-[300] flex -translate-x-1/2 flex-wrap justify-center gap-2">
+          {labelBars.map(({ co, ids }) => (
+            <div
+              key={co}
+              className="rounded-full px-2 py-1.5 shadow-[0_10px_30px_rgba(0,0,0,.35)]"
+              style={{ background: LABEL_FNS[co].color }}
+            >
+              <button
+                type="button"
+                disabled={!!busy[`${co}-print`]}
+                onClick={() => openLabels(co, ids, `${co}-print`)}
+                className="cursor-pointer bg-transparent px-3 py-1 text-[.78rem] font-extrabold text-white"
+              >
+                {busy[`${co}-print`]
+                  ? "⏳ جاري تجهيز الوصول..."
+                  : `🖨️ طباعة وصول ${CO[co].name} (${ids.length})`}
+              </button>
+            </div>
+          ))}
         </div>
       )}
 
@@ -2127,20 +2173,28 @@ export function OrdersView() {
                   </div>
 
                   {o.yalidine?.tracking && (
-                    <div className="mt-2.5 rounded-[11px] bg-[var(--yal-bg)] px-4 py-3 text-[.84rem] text-[var(--yal-ink)]">
-                      📦 طرد Yalidine: <b className="num">{o.yalidine.tracking}</b>
-                      {o.yalidine.label && (
-                        <>
-                          {" · "}
-                          <a
-                            href={o.yalidine.label}
-                            target="_blank"
-                            className="text-[var(--yal-link)] underline"
-                          >
-                            طباعة الوصل
-                          </a>
-                        </>
-                      )}
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-[11px] bg-[var(--yal-bg)] px-4 py-3 text-[.84rem] text-[var(--yal-ink)]">
+                      <input
+                        type="checkbox"
+                        title="تحديد للطباعة"
+                        checked={!!labelSel[`yalidine:${oid}`]}
+                        onChange={(e) => toggleLabel(`yalidine:${oid}`, e.target.checked)}
+                        className="h-[17px] w-[17px] flex-shrink-0 cursor-pointer accent-[#E3262D]"
+                      />
+                      <span>📦 طرد Yalidine:</span>
+                      <b className="num">{o.yalidine.tracking}</b>
+                      <span>·</span>
+                      <a
+                        href="#"
+                        title="فتح وصل التوصيل PDF"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          void openLabels("yalidine", [oid]);
+                        }}
+                        className="text-[var(--yal-link)] underline"
+                      >
+                        طباعة الوصل
+                      </a>
                     </div>
                   )}
                   {o.noest?.tracking && (
@@ -2148,12 +2202,9 @@ export function OrdersView() {
                       <input
                         type="checkbox"
                         title="تحديد للطباعة"
-                        checked={!!noestSel[o.noest.tracking]}
+                        checked={!!labelSel[`noest:${o.noest.tracking}`]}
                         onChange={(e) =>
-                          setNoestSel((s) => ({
-                            ...s,
-                            [o.noest!.tracking!]: e.target.checked,
-                          }))
+                          toggleLabel(`noest:${o.noest!.tracking!}`, e.target.checked)
                         }
                         className="h-[17px] w-[17px] flex-shrink-0 cursor-pointer accent-[#1E73E8]"
                       />
@@ -2163,7 +2214,7 @@ export function OrdersView() {
                         title="فتح وصل التوصيل PDF"
                         onClick={(e) => {
                           e.preventDefault();
-                          void openNoestLabels([o.noest!.tracking!]);
+                          void openLabels("noest", [o.noest!.tracking!]);
                         }}
                         className="num font-extrabold text-[var(--info-ink)] underline"
                       >
@@ -2182,9 +2233,26 @@ export function OrdersView() {
                     </div>
                   )}
                   {o.zr?.tracking && (
-                    <div className="mt-2.5 rounded-[11px] bg-[rgba(232,164,19,.12)] px-4 py-3 text-[.84rem] text-[var(--warn-ink)]">
-                      🟡 طرد ZR Express: <b className="num">{o.zr.tracking}</b> ·{" "}
-                      <span className="text-[.78rem]">الوصل يُطبع من لوحة ZR</span>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-[11px] bg-[rgba(232,164,19,.12)] px-4 py-3 text-[.84rem] text-[var(--warn-ink)]">
+                      <input
+                        type="checkbox"
+                        title="تحديد للطباعة"
+                        checked={!!labelSel[`zr:${o.zr.tracking}`]}
+                        onChange={(e) => toggleLabel(`zr:${o.zr!.tracking!}`, e.target.checked)}
+                        className="h-[17px] w-[17px] flex-shrink-0 cursor-pointer accent-[#E8A413]"
+                      />
+                      <span>🟡 طرد ZR Express:</span>
+                      <a
+                        href="#"
+                        title="فتح وصل التوصيل PDF"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          void openLabels("zr", [o.zr!.tracking!]);
+                        }}
+                        className="num font-extrabold text-[var(--warn-ink)] underline"
+                      >
+                        {o.zr.tracking}
+                      </a>
                     </div>
                   )}
                   {o.linkedParcel?.package && (

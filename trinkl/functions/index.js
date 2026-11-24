@@ -1755,6 +1755,118 @@ exports.getNoestLabels = onCall(
   }
 );
 
+// True when a fetched body is a PDF (by content-type or the %PDF magic bytes —
+// some carriers serve PDFs as application/octet-stream).
+function looksLikePdf(res, buf) {
+  const ct = String(res.headers.get('content-type') || '').toLowerCase();
+  return ct.includes('pdf') || (buf.length > 4 && buf.slice(0, 4).toString('latin1') === '%PDF');
+}
+
+/* ───────────────────────────────────────────────────────────────
+   getYalidineLabels: batch-print for Yalidine. Each parcel's label URL
+   is the `label` Yalidine returned at creation (stored as
+   o.yalidine.label), re-read from GET /v1/parcels/{tracking} when an
+   older order never stored one. Every label PDF is fetched server-side
+   and their pages are concatenated into one PDF. If Yalidine ever serves
+   a label that isn't a PDF, the URLs are returned instead so the panel
+   can open them one by one rather than fail.
+   ─────────────────────────────────────────────────────────────── */
+exports.getYalidineLabels = onCall(
+  { region: 'us-central1', timeoutSeconds: 120, memory: '512MiB' },
+  async (req) => {
+    requireAdmin(req);
+    const orderIds = ((req.data && req.data.orderIds) || []).map((t) => String(t).trim()).filter(Boolean).slice(0, 50);
+    if (!orderIds.length) throw new HttpsError('invalid-argument', 'orderIds is required');
+
+    const db = admin.firestore();
+    const credSnap = await db.collection('private').doc('yalidine').get();
+    const cred = credSnap.exists ? credSnap.data() : {};
+    const apiHeaders = {
+      'X-API-ID': String(cred.apiId || '').trim(),
+      'X-API-TOKEN': String(cred.apiToken || '').trim(),
+    };
+
+    const urls = [];
+    for (const id of orderIds) {
+      const snap = await db.collection('orders').doc(id).get();
+      const y = snap.exists ? (snap.data().yalidine || {}) : {};
+      if (!y.tracking) throw new HttpsError('not-found', 'لا يوجد طرد Yalidine للطلب ' + id);
+      let url = y.label || null;
+      if (!url && apiHeaders['X-API-ID'] && apiHeaders['X-API-TOKEN']) {
+        try {
+          const r = await fetch(API_BASE + '/parcels/' + encodeURIComponent(y.tracking), { headers: apiHeaders });
+          const j = await r.json();
+          const row = (j && Array.isArray(j.data) ? j.data[0] : j) || {};
+          url = row.label || null;
+          if (url) await snap.ref.update({ 'yalidine.label': url });
+        } catch (e) { /* reported below as "no label" */ }
+      }
+      if (!url) throw new HttpsError('not-found', 'لا يوجد رابط وصل للطرد ' + y.tracking);
+      urls.push(url);
+    }
+
+    const pdfs = [];
+    for (const url of urls) {
+      let res;
+      try { res = await fetch(url); } catch (e) { return { urls }; }
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!res.ok || !looksLikePdf(res, buf)) return { urls };
+      pdfs.push(buf);
+    }
+
+    if (pdfs.length === 1) return { pdf: pdfs[0].toString('base64'), count: 1 };
+    const { PDFDocument } = require('pdf-lib');
+    const merged = await PDFDocument.create();
+    for (const buf of pdfs) {
+      const src = await PDFDocument.load(buf);
+      const pages = await merged.copyPages(src, src.getPageIndices());
+      pages.forEach((p) => merged.addPage(p));
+    }
+    return { pdf: Buffer.from(await merged.save()).toString('base64'), count: pdfs.length };
+  }
+);
+
+/* ───────────────────────────────────────────────────────────────
+   getZrLabels: batch-print for ZR Express via their public API
+   POST /parcels/labels/multiple/pdf ({ trackingNumbers }, max 250,
+   A4 = 4 labels per page). ZR answers { fileUrl, failedTrackingNumbers };
+   the file is downloaded here and returned base64 like the Noest one,
+   falling back to the raw fileUrl if that download fails.
+   ─────────────────────────────────────────────────────────────── */
+exports.getZrLabels = onCall(
+  { region: 'us-central1', timeoutSeconds: 120, memory: '512MiB' },
+  async (req) => {
+    requireAdmin(req);
+    const trackings = ((req.data && req.data.trackings) || []).map((t) => String(t).trim()).filter(Boolean).slice(0, 250);
+    if (!trackings.length) throw new HttpsError('invalid-argument', 'trackings is required');
+
+    const db = admin.firestore();
+    const headers = zrHeaders(await zrCreds(db));
+    let { res, body } = await zrFetch(ZR_BASE + '/parcels/labels/multiple/pdf', {
+      method: 'POST', headers, body: JSON.stringify({ trackingNumbers: trackings, format: 'A4' }),
+    });
+    // `format` is a smart-enum in their schema; if this tenant rejects the
+    // string form, fall back to ZR's default format rather than fail.
+    if (res.status === 400) {
+      ({ res, body } = await zrFetch(ZR_BASE + '/parcels/labels/multiple/pdf', {
+        method: 'POST', headers, body: JSON.stringify({ trackingNumbers: trackings }),
+      }));
+    }
+    if (!res.ok) throw new HttpsError('internal', 'تعذّر جلب وصول ZR: ' + zrErrMsg(body, res.status));
+
+    const fileUrl = body && body.fileUrl;
+    const failed = (body && body.failedTrackingNumbers) || [];
+    if (!fileUrl) throw new HttpsError('internal', 'لم تُرجع ZR ملف الوصول' + (failed.length ? ': ' + failed.join(', ') : ''));
+
+    try {
+      const fRes = await fetch(fileUrl);
+      const buf = Buffer.from(await fRes.arrayBuffer());
+      if (fRes.ok && looksLikePdf(fRes, buf)) return { pdf: buf.toString('base64'), failed };
+    } catch (e) { /* fall through to the URL */ }
+    return { urls: [fileUrl], failed };
+  }
+);
+
 /* ───────────────────────────────────────────────────────────────
    syncNoestFees: fetches the partner's real per-wilaya pricing grid
    from Noest (/api/public/fees) and caches it to the public doc

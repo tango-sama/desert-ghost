@@ -419,7 +419,8 @@ products she ended up with, and the COD form lives there.
 
 - All callable functions are `onCall` in `us-central1`, invoked from the admin
   panel: `createYalidineParcel`, `createNoestParcel`, `createZrParcel`,
-  `getParcelStatus`, `getNoestLabels`, `syncNoestFees`, `syncCarriers`,
+  `getParcelStatus`, `getNoestLabels`, `getYalidineLabels`, `getZrLabels`,
+  `syncNoestFees`, `syncCarriers`,
   `getPushKey`, `sendTestEmail`.
 - Firestore triggers: `onNewOrder` and `onNewMessage` send web-push (and email)
   notifications to every subscription in `push_subs`.
