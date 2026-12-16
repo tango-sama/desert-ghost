@@ -4,6 +4,20 @@ Update this file whenever the current phase, active feature, or implementation s
 changes. It must reflect the actual, deployed state of desert-shop-24af9.web.app —
 not the intended state (see `development-workflow.md`).
 
+## Recent Changes
+
+- **2026-12-16 — خزانة (stock closet) in the Orders tab.** New green "🗄️ خزانة"
+  button in the Orders toolbar opens `components/admin/views/closet-overlay.tsx`:
+  products on 8 wooden shelves (the owner's physical closet) with the same
+  `closetFor()` in-closet count as the Storage Counter tab. Two new optional
+  product fields (append-only, no migration): `shelf` (1–8) and `incoming`
+  (`{n, at}[]` purchases not yet arrived). "+" adds to `incoming`; a pill shows
+  "N قادمة · X أيام" for 5 days, then turns red until the owner confirms
+  arrival, which adds `n` to `stock`. One-time "استيراد عدّ الرفوف" button
+  (shown while no product has a shelf) loads the 2026-12-12/13 photo count
+  from `lib/closet-seed.ts`, solving `stock = count + sending + delivered`.
+  Background-removed product photos live in `public/closet/<id>.webp`.
+
 ## Current Phase
 
 - Live static site (`tango-sama/trinkl`) still in production and working —

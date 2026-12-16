@@ -40,6 +40,7 @@ import {
 import { nowMs } from "@/lib/time";
 import { useDeliveryData } from "@/hooks/use-delivery-data";
 import { NewOrderModal } from "@/components/admin/views/new-order-modal";
+import { ClosetOverlay } from "@/components/admin/views/closet-overlay";
 import { LinkOrderModal } from "@/components/admin/views/link-order-modal";
 import { EditItemsModal } from "@/components/admin/views/edit-items-modal";
 import {
@@ -893,6 +894,7 @@ export function OrdersView() {
   const [folds, setFolds] = useState<Record<string, boolean>>({});
   const [newOrderOpen, setNewOrderOpen] = useState(false);
   const [linkOrderOpen, setLinkOrderOpen] = useState(false);
+  const [closetOpen, setClosetOpen] = useState(false);
   const [editItemsOrderId, setEditItemsOrderId] = useState<string | null>(null);
 
   // The traffic light's 24h/48h escalation is computed from wall-clock time —
@@ -1487,6 +1489,9 @@ export function OrdersView() {
         </button>
         <button type="button" className={btn("blue", true)} onClick={() => setLinkOrderOpen(true)}>
           🔗 ربط طلب
+        </button>
+        <button type="button" className={btn("green", true)} onClick={() => setClosetOpen(true)}>
+          🗄️ خزانة
         </button>
         {anyTracked && (
           <button
@@ -2434,6 +2439,8 @@ export function OrdersView() {
           </div>
         );
       })}
+
+      <ClosetOverlay open={closetOpen} onClose={() => setClosetOpen(false)} />
 
       <NewOrderModal
         open={newOrderOpen}

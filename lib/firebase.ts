@@ -92,6 +92,12 @@ export type Product = {
   // profit engine falls back to site_settings.cogsRate (see lib/profit.ts).
   // Only worth filling in for products actually being advertised.
   cost?: number;
+  // Closet shelf (1–8) in the owner's stock closet — the خزانة view in the
+  // Orders tab. Absent/0 = not placed on a shelf yet.
+  shelf?: number | null;
+  // Purchases bought but not yet arrived. Confirming arrival in خزانة adds
+  // `n` to `stock` and removes the entry.
+  incoming?: { n: number; at: number }[];
   // Owner-written landing content for /offer. Absent on almost every product —
   // the template generates a full page without it.
   landing?: ProductLanding;
