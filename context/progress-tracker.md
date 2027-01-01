@@ -6,6 +6,11 @@ not the intended state (see `development-workflow.md`).
 
 ## Recent Changes
 
+- **2027-01-01 — خزانة shows sold-out products.** Every product now appears in
+  the closet; those with 0 units are greyed out at the end of their shelf
+  (or "بدون رف") with "+" still active. Confirming an arrival now raises
+  `stock` to at least the units already sent/delivered before adding `n`, so
+  an oversold product shows the arrived units instead of staying at 0.
 - **2026-12-16 — خزانة (stock closet) in the Orders tab.** New green "🗄️ خزانة"
   button in the Orders toolbar opens `components/admin/views/closet-overlay.tsx`:
   products on 8 wooden shelves (the owner's physical closet) with the same

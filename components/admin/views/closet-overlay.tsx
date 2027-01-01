@@ -5,7 +5,8 @@
 // (same closetFor() math as the Storage Counter tab). "+" records a purchase
 // as `products.incoming[]`; confirming its arrival adds it to `products.stock`.
 // Shelf numbers live on `products.shelf`. Both fields are new and optional —
-// products without them simply sit on the "بدون رف" shelf.
+// products without them simply sit on the "بدون رف" shelf. Products with none
+// left stay visible, greyed out, so a purchase can be recorded on them.
 
 import { useEffect, useMemo, useState } from "react";
 import { productImages, type Product } from "@/lib/firebase";
@@ -58,18 +59,13 @@ export function ClosetOverlay({ open, onClose }: { open: boolean; onClose: () =>
   const statOf = (p: Product): Stats => stats[p.id] ?? EMPTY_STATS;
   const closetOf = (p: Product) => closetFor(Number(p.stock ?? 0), statOf(p));
 
-  // On the closet: anything given a shelf, plus anything with units in the
-  // closet or on the way even if it has no shelf yet.
-  const onCloset = useMemo(
-    () =>
-      products.filter(
-        (p) =>
-          shelfOf(p) > 0 ||
-          closetFor(Number(p.stock ?? 0), stats[p.id] ?? EMPTY_STATS) > 0 ||
-          incomingOf(p).length > 0
-      ),
-    [products, stats]
-  );
+  // Every product is on the closet. Ones with nothing left are greyed out and
+  // sit at the end of their shelf, so "+" is always reachable to restock them.
+  const onCloset = useMemo(() => {
+    const isOut = (p: Product) =>
+      closetFor(Number(p.stock ?? 0), stats[p.id] ?? EMPTY_STATS) === 0 ? 1 : 0;
+    return products.slice().sort((x, y) => isOut(x) - isOut(y));
+  }, [products, stats]);
   const anyShelf = products.some((p) => shelfOf(p) > 0);
 
   const visible = (p: Product) => {
@@ -117,9 +113,14 @@ export function ClosetOverlay({ open, onClose }: { open: boolean; onClose: () =>
     if (!p) return;
     const [first, ...rest] = incomingOf(p);
     if (!first) return;
+    // closetFor() clamps at 0, so a product whose orders exceed its recorded
+    // stock would swallow the arrival. Start from at least the units already
+    // out, so the count really becomes closet + n as the dialog promises.
+    const st = statOf(p);
+    const base = Math.max(Number(p.stock ?? 0), st.sending + st.delivered + st.returned);
     const patch: Partial<Product> =
       kind === "yes"
-        ? { stock: Number(p.stock ?? 0) + first.n, incoming: rest }
+        ? { stock: base + first.n, incoming: rest }
         : { incoming: rest };
     if (await save(p, patch, "فشل الحفظ"))
       toast(kind === "yes" ? `أُضيفت ${first.n} إلى المخزون` : "أُلغيت الطلبية");
@@ -206,7 +207,7 @@ export function ClosetOverlay({ open, onClose }: { open: boolean; onClose: () =>
         <div className="rounded-[10px] bg-[linear-gradient(90deg,#3e220e,#5a3519_5%,#5a3519_95%,#3e220e)] px-3 pb-[2px] pt-3 shadow-[0_18px_40px_rgba(40,20,5,.35)]">
           {shelfBlocks.length === 0 && (
             <p className="px-4 py-10 text-center text-[#e8cfae]">
-              {onCloset.length ? "لا يوجد منتج مطابق." : "الخزانة فارغة — استورد عدّ الرفوف أو أضف كمية لمنتج."}
+              {onCloset.length ? "لا يوجد منتج مطابق." : "لا توجد منتجات بعد."}
             </p>
           )}
           {shelfBlocks.map(({ s, items }) => (
@@ -239,7 +240,7 @@ export function ClosetOverlay({ open, onClose }: { open: boolean; onClose: () =>
           ))}
         </div>
         <p className="mt-3 text-[.8rem] text-[var(--ink-3)]">
-          الرقم = الكمية في الخزانة (المخزون − قيد الشحن − تم التسليم). اضغط + لتسجيل شراء جديد، وأكّد
+          الرقم = الكمية في الخزانة (المخزون − قيد الشحن − تم التسليم). المنتجات الرمادية نفدت. اضغط + لتسجيل شراء جديد، وأكّد
           وصوله عندما يصل لتُضاف الكمية إلى المخزون.
         </p>
       </div>
@@ -442,7 +443,9 @@ function ShelfItem({
       className="group relative flex h-[182px] w-[112px] cursor-pointer flex-col items-center justify-end px-0.5 pb-[14px] text-[#f6e7d2]"
       aria-label={`${titleOf(p)}، ${count} قطعة`}
     >
-      <Pic p={p} />
+      <span className={count ? "" : "opacity-50 grayscale"}>
+        <Pic p={p} />
+      </span>
       <span
         className={`num absolute left-1 top-1.5 grid h-[26px] min-w-[30px] place-items-center rounded-full px-1.5 text-[.85rem] font-extrabold text-white shadow ${
           count ? "bg-[#e0742b]" : "bg-[#7a6350]"
@@ -475,7 +478,11 @@ function ShelfItem({
           {left <= 0 ? `وصلت ${way}؟ اضغط للتأكيد` : `${way} قادمة · ${daysWord(left)}`}
         </button>
       )}
-      <span className="line-clamp-2 h-[30px] max-w-[108px] overflow-hidden pt-1 text-center text-[.7rem] leading-tight">
+      <span
+        className={`line-clamp-2 h-[30px] max-w-[108px] overflow-hidden pt-1 text-center text-[.7rem] leading-tight ${
+          count ? "" : "opacity-70"
+        }`}
+      >
         {titleOf(p)}
       </span>
     </div>
